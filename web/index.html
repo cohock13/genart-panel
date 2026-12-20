@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<link rel="manifest" href="/app.webmanifest">
+<meta name="theme-color" content="#000000">
+<meta name="mobile-web-app-capable" content="yes">
+<link rel="icon" href="/icons/icon-192.png">
+<script src="/fullscreen.js"></script>
+<title>GenArt Panel</title>
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: #000; color: #eee;
+               font-family: sans-serif; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+  button { touch-action: manipulation; font: inherit; }
+
+  /* 作品（player.html を iframe で表示） */
+  #art { position: fixed; left: 0; top: 0; width: 100vw; height: 100vh; border: 0; z-index: 1; background: #000; }
+  /* 暗転用の黒幕 */
+  #cover { position: fixed; left: 0; top: 0; right: 0; bottom: 0; z-index: 20; background: #000; opacity: 1;
+           transition: opacity .35s ease; pointer-events: none; }
+  #cover.off { opacity: 0; }
+  /* 一時表示で消灯中：作品は破棄して真っ黒。触れると点く */
+  #sleep { position: fixed; left: 0; top: 0; right: 0; bottom: 0; z-index: 90; background: #000; display: none; }
+  #msg { position: fixed; left: 0; right: 0; top: 45%; z-index: 25; text-align: center; color: #889; font-size: 18px; display: none; }
+
+  /* タイトル（左下に5秒） */
+  #title { position: fixed; left: 40px; bottom: 34px; z-index: 30; pointer-events: none; opacity: 0;
+           transition: opacity .8s ease; text-shadow: 0 1px 8px rgba(0,0,0,.8); }
+  #title.on { opacity: 1; }
+  #title .sub { display: inline-block; font-size: 16px; color: rgba(255,255,255,.85); letter-spacing: .08em; margin: 0 0 6px -10px;
+                padding: 2px 10px; background: rgba(0,0,0,.35); border-radius: 6px; }
+  #title .sub:empty { display: none; }
+  #title .main { font-size: 34px; font-weight: 600; color: #fff; padding: 6px 16px 8px; margin-left: -16px;
+                 background: rgba(0,0,0,.35); border-radius: 8px; }
+
+  /* ⚙ と パネル */
+  #gear { position: fixed; top: 0; right: 0; width: 64px; height: 64px; z-index: 40; border: 0; padding: 0;
+          background: transparent; color: rgba(255,255,255,0.22); font-size: 28px; }
+  #panel { position: fixed; top: 0; right: 0; bottom: 0; width: 420px; z-index: 50; box-sizing: border-box;
+           background: rgba(18,20,26,0.95); color: #eee; padding: 10px 14px 20px; overflow-y: auto;
+           -webkit-overflow-scrolling: touch; touch-action: pan-y; display: none; box-shadow: -6px 0 18px rgba(0,0,0,0.4); }
+  #panel.open { display: block; }
+  #panel .head { display: flex; align-items: center; margin-bottom: 4px; }
+  #panel .head > * + * { margin-left: 8px; }
+  #panel .ptitle { flex: 1; font-size: 18px; font-weight: 600; color: #ffd166; line-height: 1.3; }
+  #panel button, #picker button { color: #eee; background: #2b2f38; border: 1px solid #3b404b; border-radius: 8px;
+                                  min-height: 48px; font-size: 16px; }
+  #panel button:active, #picker button:active { background: #4a5060; }
+  #panel button.on { background: #3d7fc1; border-color: #3d7fc1; }
+  #panel button.star { padding: 0 12px; }
+  #panel button.star.on { background: #4a3d12; border-color: #ffd166; color: #ffd166; }
+  #panel .close { width: 56px; font-size: 22px; }
+  #panel .row { display: flex; margin: 8px 0; }
+  #panel .row button { flex: 1; padding: 0 4px; }
+  #panel .row button + button { margin-left: 6px; }
+  #panel h3 { font-size: 13px; color: #9ab; margin: 16px 0 6px; font-weight: 600; letter-spacing: .05em; }
+  #panel .note { font-size: 13px; color: #ffd166; min-height: 1em; }
+  #panel .param { margin: 10px 0 14px; }
+  #panel .plabel { display: flex; justify-content: space-between; font-size: 15px; margin-bottom: 4px; }
+  #panel .pval { color: #ffd166; }
+  #panel input[type=range] { width: 100%; height: 40px; margin: 0; }
+  #panel .swatches { display: flex; flex-wrap: wrap; }
+  #panel .sw { width: 44px; height: 44px; min-height: 44px; border-radius: 50%; border: 3px solid transparent; margin: 0 8px 8px 0; }
+  #panel .sw.on { border-color: #fff; }
+  #panel .info { font-size: 13px; color: #bbb; line-height: 1.55; }
+  #panel .info b { color: #ddd; font-weight: 600; }
+  #panel .info .err { color: #f99; }
+
+  /* 作品を選ぶ（サムネイル一覧） */
+  #picker { position: fixed; left: 0; top: 0; right: 0; bottom: 0; z-index: 60; background: #0d0f14; display: none; flex-direction: column; }
+  #picker.open { display: flex; }
+  #picker .bar { display: flex; align-items: center; padding: 8px 16px; border-bottom: 1px solid #23262f; flex: none; }
+  #picker .bar .h { font-size: 18px; font-weight: 600; margin-right: 24px; }
+  #picker .bar button { padding: 0 18px; margin-right: 8px; }
+  #picker .bar button.on { background: #3d7fc1; border-color: #3d7fc1; }
+  #picker .bar .sp { flex: 1; }
+  #picker .bar .sep { width: 1px; height: 32px; background: #3b404b; margin: 0 16px 0 8px; }
+  #picker .card .dim { position: absolute; top: 8px; right: 8px; font-size: 12px; padding: 1px 7px; border-radius: 4px; background: rgba(0,0,0,.6); color: #ddd; }
+  #picker .grid { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y; padding: 12px 6px 24px 16px; }
+  #picker .card { display: inline-block; vertical-align: top; width: calc(25% - 12px); margin: 0 10px 14px 0; position: relative; }
+  /* aspect-ratio は Chrome 88 からなので、縦横比は padding で固定する（実機は Chrome 84） */
+  #picker .card .im { position: relative; padding-top: 28.125%; background: #1b1e26; border-radius: 6px; overflow: hidden;
+                      border: 3px solid transparent; }
+  #picker .card .im img { position: absolute; left: 0; top: 0; width: 100%; height: 100%; object-fit: cover; }
+  #picker .card.cur .im { border-color: #ffd166; }
+  #picker .card .t { font-size: 15px; margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #picker .card .d { font-size: 12px; color: #889; }
+  #picker .card .fav { position: absolute; top: 8px; left: 10px; color: #ffd166; font-size: 20px; text-shadow: 0 0 4px #000; }
+  #picker .empty { color: #889; padding: 40px; font-size: 16px; }
+</style>
+</head>
+<body>
+<div id="cover"></div>
+<div id="msg"></div>
+<div id="title"><div class="sub"></div><div class="main"></div></div>
+<button id="gear" aria-label="設定">⚙</button>
+<div id="panel" aria-hidden="true"></div>
+<div id="picker" aria-hidden="true"></div>
+<div id="sleep"></div>
+<script src="/app.js"></script>
+</body>
+</html>

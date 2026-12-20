@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<link rel="manifest" href="/app.webmanifest">
+<meta name="theme-color" content="#000000">
+<link rel="icon" href="/icons/icon-192.png">
+<script src="/fullscreen.js"></script>
+<title>GenArt Panel - Player</title>
+<style>
+  html, body { margin: 0; padding: 0; overflow: hidden; background: #000; -webkit-user-select: none; user-select: none;
+               font-family: sans-serif; -webkit-tap-highlight-color: transparent; }
+  canvas { display: block; touch-action: none; }
+  #err { position: fixed; left: 8px; bottom: 8px; right: 8px; z-index: 30; color: #fff; background: rgba(180,30,30,0.85);
+         font: 13px monospace; padding: 6px 8px; display: none; white-space: pre-wrap; }
+  #fps { position: fixed; left: 6px; top: 4px; z-index: 20; color: #0f0; font: 13px monospace; display: none;
+         text-shadow: 0 0 3px #000; pointer-events: none; }
+
+  /* ---- 独自UI：右上の⚙で開くパネル ---- */
+  #gear { position: fixed; top: 0; right: 0; width: 64px; height: 64px; z-index: 40; border: 0; padding: 0;
+          background: transparent; color: rgba(255,255,255,0.22); font-size: 28px; touch-action: manipulation; }
+  #panel { position: fixed; top: 0; right: 0; bottom: 0; width: 400px; z-index: 50; box-sizing: border-box;
+           background: rgba(18,20,26,0.94); color: #eee; padding: 10px 14px 20px; overflow-y: auto;
+           -webkit-overflow-scrolling: touch; touch-action: pan-y; display: none;
+           box-shadow: -6px 0 18px rgba(0,0,0,0.4); }
+  #panel.open { display: block; }
+  #panel .head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+  #panel .title { flex: 1; font-size: 17px; font-weight: 600; color: #ffd166; line-height: 1.3; }
+  #panel button { touch-action: manipulation; font: inherit; color: #eee; background: #2b2f38; border: 1px solid #3b404b;
+                  border-radius: 8px; min-height: 48px; font-size: 16px; }
+  #panel button:active { background: #4a5060; }
+  #panel .close { width: 56px; font-size: 22px; }
+  #panel .row { display: flex; gap: 8px; margin: 8px 0; }
+  #panel .row button { flex: 1; }
+  #panel button.on { background: #3d7fc1; border-color: #3d7fc1; }
+  #panel h3 { font-size: 13px; color: #9ab; margin: 16px 0 6px; font-weight: 600; letter-spacing: .05em; }
+  #panel .param { margin: 10px 0 14px; }
+  #panel .plabel { display: flex; justify-content: space-between; font-size: 15px; margin-bottom: 4px; }
+  #panel .pval { color: #ffd166; font-variant-numeric: tabular-nums; }
+  #panel input[type=range] { width: 100%; height: 40px; margin: 0; }
+  #panel .swatches { display: flex; flex-wrap: wrap; gap: 8px; }
+  #panel .sw { width: 44px; height: 44px; min-height: 44px; border-radius: 50%; border: 3px solid transparent; }
+  #panel .sw.on { border-color: #fff; }
+  #panel .info { font-size: 13px; color: #bbb; line-height: 1.5; }
+  #panel .info b { color: #ddd; font-weight: 600; }
+  /* 本体（index.html）に埋め込まれたときは、⚙・パネル・エラー表示を本体に任せる */
+  body.embed #gear, body.embed #panel, body.embed #err { display: none !important; }
+</style>
+</head>
+<body>
+<button id="gear" aria-label="設定">⚙</button>
+<div id="panel" aria-hidden="true"></div>
+<div id="fps"></div>
+<div id="err"></div>
+<script>
+(function () {
+  var q = new URLSearchParams(location.search);
+  var src = q.get('src') || '';
+  var vq = q.get('v') ? '?v=' + encodeURIComponent(q.get('v')) : '';   // 作品の版。キャッシュ済みの古いファイルを避ける
+  var errBox = document.getElementById('err');
+  // embed=1：本体（index.html）の iframe の中で動く。本体の GenArtHost に準備完了・エラー・タッチを知らせる
+  var host = null;
+  if (q.get('embed') === '1' && window.parent !== window) {
+    try { host = window.parent.GenArtHost || null; } catch (e) { host = null; }
+  }
+  if (host) {
+    document.body.className = 'embed';
+    window.GenArtPlayer = { onBroken: function (msg) { host.onBroken(window, msg); } };
+    var touched = function () { host.onTouch(); };
+    window.addEventListener('touchstart', touched, true);
+    window.addEventListener('mousedown', touched, true);
+  }
+  function showError(msg) {
+    errBox.style.display = 'block'; errBox.textContent += msg + '\n';
+    if (host) host.onError(window, msg);
+  }
+  window.addEventListener('error', function (e) { showError('実行時エラー: ' + e.message + (e.lineno ? ' (line ' + e.lineno + ')' : '')); });
+
+  // 読み込むのは trial/ か arts/ 配下の作品だけ
+  if (!/^(trial|arts)\/[A-Za-z0-9_-]+$/.test(src)) { showError('作品の指定が不正です: ' + src); return; }
+  window.ART_SEED = q.get('seed') ? Number(q.get('seed')) : Math.floor(Math.random() * 1e9);
+
+  var meta = null;
+  fetch('/' + src + '/meta.json' + vq).then(function (r) { return r.json(); }).then(function (m) {
+    meta = m;
+    document.title = m.title_ja + ' - GenArt Panel';
+    // 描画方式ごとに必要なライブラリを読み込んでから作品を読み込む
+    //   p5    : p5.js 1.11（2D）
+    //   three : three.js r160（UMD 版。グローバル THREE）
+    //   webgl : ライブラリなし（canvas の WebGL を直接使う）
+    var renderer = m.renderer || 'p5';
+    var libs = { p5: ['/vendor/p5.min.js'], three: ['/vendor/three-r160/three.min.js'], webgl: [] }[renderer];
+    if (!libs) { showError('未対応の描画方式です: ' + renderer); return; }
+    loadScripts(libs.concat(['/' + src + '/sketch.js' + vq]), function () {
+      function start() {
+        installGuards();
+        if (renderer === 'p5') { if (!p5.instance) new p5(); }
+        else startCanvasRuntime();
+        if (host) host.onReady(window, meta);
+        else buildPanel();
+      }
+      if (document.readyState === 'complete') start();
+      else window.addEventListener('load', function () { setTimeout(start, 0); });
+    });
+  }).catch(function (e) { showError('meta.json を読み込めませんでした: ' + e); });
+
+  function loadScripts(list, done) {
+    if (!list.length) { done(); return; }
+    var s = document.createElement('script');
+    s.src = list[0];
+    s.onload = function () { loadScripts(list.slice(1), done); };
+    s.onerror = function () { showError('読み込めませんでした: ' + list[0]); };
+    document.body.appendChild(s);
+  }
+
+  // ---- three / webgl 用の実行環境 ----
+  // 作品側の決まり：
+  //   setup(canvas)        最初に1回。canvas は画面全体の <canvas>（CSS px = 実ピクセル）
+  //   draw(t, dt)          毎フレーム。t は開始からの秒、dt は前フレームからの秒（最大 0.1）
+  //   windowResized(w, h)  画面サイズが変わったとき（canvas の width/height は更新済み）
+  //   pointerDown(p) / pointerMove(p) / pointerUp(p)   タッチ・マウス（任意）
+  //   window.POINTERS      いま触れている指の配列 {id, x, y, px, py, downAt}（座標は CSS px、左上原点）
+  function startCanvasRuntime() {
+    var canvas = document.createElement('canvas');
+    canvas.id = 'art';
+    canvas.style.cssText = 'position:fixed;left:0;top:0;width:100vw;height:100vh;';
+    document.body.insertBefore(canvas, document.body.firstChild);
+    function fit() { canvas.width = window.innerWidth; canvas.height = window.innerHeight; }
+    fit();
+    var ptrs = {};
+    window.POINTERS = [];
+    function list() { window.POINTERS = Object.keys(ptrs).map(function (k) { return ptrs[k]; }); }
+    function call(name, p) { if (typeof window[name] === 'function') window[name](p); }
+    function down(id, x, y) { var p = { id: id, x: x, y: y, px: x, py: y, downAt: performance.now() / 1000 }; ptrs[id] = p; list(); call('pointerDown', p); }
+    function move(id, x, y) { var p = ptrs[id]; if (!p) return; p.px = p.x; p.py = p.y; p.x = x; p.y = y; call('pointerMove', p); }
+    function up(id) { var p = ptrs[id]; if (!p) return; delete ptrs[id]; list(); call('pointerUp', p); }
+    canvas.addEventListener('touchstart', function (e) {
+      e.preventDefault();
+      for (var i = 0; i < e.changedTouches.length; i++) { var t = e.changedTouches[i]; down('t' + t.identifier, t.clientX, t.clientY); }
+    }, { passive: false });
+    canvas.addEventListener('touchmove', function (e) {
+      e.preventDefault();
+      for (var i = 0; i < e.changedTouches.length; i++) { var t = e.changedTouches[i]; move('t' + t.identifier, t.clientX, t.clientY); }
+    }, { passive: false });
+    function tend(e) {
+      e.preventDefault();
+      for (var i = 0; i < e.changedTouches.length; i++) up('t' + e.changedTouches[i].identifier);
+    }
+    canvas.addEventListener('touchend', tend, { passive: false });
+    canvas.addEventListener('touchcancel', tend, { passive: false });
+    var mouseDown = false;
+    canvas.addEventListener('mousedown', function (e) { mouseDown = true; down('m', e.clientX, e.clientY); });
+    window.addEventListener('mousemove', function (e) { if (mouseDown) move('m', e.clientX, e.clientY); });
+    window.addEventListener('mouseup', function () { if (mouseDown) { mouseDown = false; up('m'); } });
+    window.addEventListener('resize', function () { fit(); if (typeof window.windowResized === 'function') window.windowResized(canvas.width, canvas.height); });
+
+    window.frameCount = 0;
+    window.setup(canvas);
+    var t0 = performance.now(), last = t0;
+    function loop(now) {
+      var dt = Math.min(0.1, (now - last) / 1000); last = now;
+      window.frameCount++;
+      window.draw((now - t0) / 1000, dt);
+      requestAnimationFrame(loop);
+    }
+    requestAnimationFrame(loop);
+  }
+
+  // ---- 作品の安全装置 ----
+  // 生成作品の1つの例外で画面が止まらないようにする。
+  // ・p5.Graphics.remove() は p5 1.11 で例外を出すことがある（全画面化→windowResized で再作成する作品で発生）
+  // ・作品の関数を try/catch で包み、エラーは表示するが描画は続ける。draw が続けて失敗する作品は次へ送る
+  var drawFailures = 0;
+  function installGuards() {
+    if (window.p5 && p5.Graphics && !p5.Graphics.prototype.__safeRemove) {
+      var origRemove = p5.Graphics.prototype.remove;
+      p5.Graphics.prototype.remove = function () {
+        try { return origRemove.apply(this, arguments); }
+        catch (e) { if (this.elt && this.elt.parentNode) this.elt.parentNode.removeChild(this.elt); }
+      };
+      p5.Graphics.prototype.__safeRemove = true;
+    }
+    var names = ['setup', 'draw', 'windowResized', 'touchStarted', 'touchMoved', 'touchEnded',
+      'mousePressed', 'mouseDragged', 'mouseReleased', 'mouseMoved', 'mouseClicked', 'keyPressed',
+      'pointerDown', 'pointerMove', 'pointerUp'];
+    var seen = {};
+    names.forEach(function (name) {
+      var fn = window[name];
+      if (typeof fn !== 'function') return;
+      window[name] = function () {
+        try {
+          var r = fn.apply(this, arguments);
+          if (name === 'draw') drawFailures = 0;
+          return r;
+        } catch (e) {
+          var msg = name + ': ' + (e && e.message ? e.message : e);
+          if (!seen[msg]) { seen[msg] = true; showError('実行時エラー（継続中）: ' + msg); }
+          if (name === 'draw' && ++drawFailures >= 30 && window.GenArtPlayer && window.GenArtPlayer.onBroken) window.GenArtPlayer.onBroken(msg);
+          return name.indexOf('touch') === 0 || name.indexOf('mouse') === 0 ? false : undefined;
+        }
+      };
+    });
+  }
+
+  // ---- 独自パネル ----
+  var panel = document.getElementById('panel');
+  var gear = document.getElementById('gear');
+  var idleTimer = null, fpsTimer = null;
+
+  // パネルと⚙への操作を作品（p5）に渡さない。
+  // p5 はタッチで preventDefault するため、届くとボタンの click が発生しなくなる（実機で閉じられなかった原因）
+  ['touchstart', 'touchmove', 'touchend', 'mousedown', 'mousemove', 'mouseup'].forEach(function (ev) {
+    panel.addEventListener(ev, function (e) { e.stopPropagation(); resetIdle(); }, false);
+    gear.addEventListener(ev, function (e) { e.stopPropagation(); }, false);
+  });
+
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+  function button(label, onTap, cls) {
+    var b = el('button', cls, label);
+    b.addEventListener('click', function (e) { e.preventDefault(); onTap(b); }, false);
+    return b;
+  }
+  function openPanel() { panel.classList.add('open'); panel.setAttribute('aria-hidden', 'false'); resetIdle(); }
+  function closePanel() { panel.classList.remove('open'); panel.setAttribute('aria-hidden', 'true'); clearTimeout(idleTimer); }
+  function resetIdle() { clearTimeout(idleTimer); idleTimer = setTimeout(closePanel, 30000); }
+  gear.addEventListener('click', function () { panel.classList.contains('open') ? closePanel() : openPanel(); }, false);
+
+  function go(offset) {
+    fetch('/trial/index.json', { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (items) {
+      var ids = items.map(function (it) { return 'trial/' + it.id; });
+      var i = ids.indexOf(src);
+      var next = ids[(i + offset + ids.length) % ids.length];
+      location.href = '/player.html?src=' + next;
+    });
+  }
+
+  function buildPanel() {
+    var head = el('div', 'head');
+    head.appendChild(el('div', 'title', meta.title_ja));
+    head.appendChild(button('✕', closePanel, 'close'));
+    panel.appendChild(head);
+
+    var r1 = el('div', 'row');
+    r1.appendChild(button('◀ 前へ', function () { go(-1); }));
+    r1.appendChild(button('次へ ▶', function () { go(1); }));
+    r1.appendChild(button('一覧', function () { location.href = '/try.html'; }));
+    panel.appendChild(r1);
+
+    var r2 = el('div', 'row');
+    r2.appendChild(button('別のシード', function () { q.set('seed', Math.floor(Math.random() * 1e9)); location.search = q.toString(); }));
+    r2.appendChild(button('全画面', function () { window.GenArtFullscreen && GenArtFullscreen.enter(); }));
+    r2.appendChild(button('FPS', function (b) {
+      var on = !b.classList.contains('on');
+      b.classList.toggle('on', on);
+      var box = document.getElementById('fps');
+      box.style.display = on ? 'block' : 'none';
+      clearInterval(fpsTimer);
+      if (on) fpsTimer = setInterval(function () { var fc = window.frameCount || 0; box.textContent = Math.round((fc - (box.lastFc || fc)) * 2) + ' fps'; box.lastFc = fc; }, 500);
+    }));
+    panel.appendChild(r2);
+
+    if (window.PARAMS && meta.params && meta.params.length) {
+      panel.appendChild(el('h3', '', '作品パラメータ'));
+      meta.params.forEach(function (p) { if (p.key in window.PARAMS) panel.appendChild(paramControl(p)); });
+      panel.appendChild(button('初期値に戻す', function () { location.reload(); }));
+    }
+
+    panel.appendChild(el('h3', '', '作品情報'));
+    var info = el('div', 'info');
+    [['説明', meta.description_ja], ['タッチ', meta.interaction_ja],
+     ['生成', meta.servedBy + ' / effort ' + meta.effort + ' / prompt ' + meta.promptVersion],
+     ['日時', String(meta.createdAt || '').slice(0, 16).replace('T', ' ')]].forEach(function (kv) {
+      var line = el('div');
+      line.appendChild(el('b', '', kv[0] + '：'));
+      line.appendChild(document.createTextNode(kv[1] || ''));
+      info.appendChild(line);
+    });
+    panel.appendChild(info);
+  }
+
+  function paramControl(p) {
+    var wrap = el('div', 'param');
+    var lab = el('div', 'plabel');
+    var name = el('span', '', p.label || p.key);
+    var val = el('span', 'pval');
+    lab.appendChild(name); lab.appendChild(val);
+    wrap.appendChild(lab);
+    var cur = window.PARAMS[p.key];
+
+    if (p.type === 'boolean') {
+      var t = button(cur ? 'ON' : 'OFF', function (b) {
+        window.PARAMS[p.key] = !window.PARAMS[p.key];
+        b.textContent = window.PARAMS[p.key] ? 'ON' : 'OFF';
+        b.classList.toggle('on', window.PARAMS[p.key]);
+      }, cur ? 'on' : '');
+      t.style.width = '100%';
+      wrap.appendChild(t);
+    } else if (p.type === 'color') {
+      // 色はスウォッチから選ぶ（古い WebView でもカラーピッカー不要）
+      var colors = [String(cur)].concat(meta.palette || [], ['#ffffff', '#111111', '#e07a5f', '#3d7fc1', '#7bd389', '#ffd166'])
+        .filter(function (c, i, a) { return /^#[0-9a-fA-F]{6}$/.test(c) && a.indexOf(c) === i; }).slice(0, 12);
+      var sws = el('div', 'swatches');
+      colors.forEach(function (c) {
+        var b = button('', function () {
+          window.PARAMS[p.key] = c; val.textContent = c;
+          Array.prototype.forEach.call(sws.children, function (x) { x.classList.remove('on'); });
+          b.classList.add('on');
+        }, 'sw' + (c === cur ? ' on' : ''));
+        b.style.background = c;
+        sws.appendChild(b);
+      });
+      val.textContent = cur;
+      wrap.appendChild(sws);
+    } else {
+      var r = document.createElement('input');
+      r.type = 'range'; r.min = p.min; r.max = p.max; r.step = p.step || 'any'; r.value = cur;
+      val.textContent = cur;
+      r.addEventListener('input', function () {
+        var v = Number(r.value);
+        window.PARAMS[p.key] = v;
+        val.textContent = Math.round(v * 1000) / 1000;
+      }, false);
+      wrap.appendChild(r);
+    }
+    return wrap;
+  }
+})();
+</script>
+</body>
+</html>

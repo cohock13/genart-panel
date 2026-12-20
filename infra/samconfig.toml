@@ -1,0 +1,10 @@
+version = 0.1
+
+[default.deploy.parameters]
+stack_name = "genart-panel"
+region = "us-east-1"
+resolve_s3 = true
+s3_prefix = "genart-panel"
+capabilities = "CAPABILITY_IAM"
+confirm_changeset = false
+tags = "project=\"genart-panel\""

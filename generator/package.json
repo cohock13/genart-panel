@@ -1,0 +1,13 @@
+{
+  "name": "genart-generator",
+  "private": true,
+  "type": "module",
+  "description": "毎日の作品を生成・テスト・公開する Lambda（ビルド: bash generator/build.sh）",
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.20.0",
+    "@sparticuz/chromium": "158.0.1",
+    "acorn": "^8.14.0",
+    "acorn-walk": "^8.3.4",
+    "puppeteer-core": "^26.1.0"
+  }
+}

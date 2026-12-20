@@ -1,0 +1,166 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  GenArt Panel - 配信基盤（S3 + CloudFront）。
+  診断ページ・本体・生成された Art をすべてこのバケット／ディストリビューションから配信する。
+  generator Lambda（毎日の作品の生成・テスト・公開）と、それを 20 分ごとに呼ぶ Scheduler もここで作る。
+  generator のコードは先に bash generator/build.sh で generator/build/ に作っておく。
+
+Resources:
+  # ---- 非公開バケット（CloudFront の OAC 経由でのみ読める） ----
+  ContentBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub genart-panel-${AWS::AccountId}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      Tags:
+        - Key: project
+          Value: genart-panel
+
+  OriginAccessControl:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub genart-panel-oac-${AWS::AccountId}
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Comment: genart-panel
+        Enabled: true
+        HttpVersion: http2
+        IPV6Enabled: true
+        PriceClass: PriceClass_200   # 日本を含む。無料枠はどのクラスでも適用
+        DefaultRootObject: index.html
+        Origins:
+          - Id: s3-content
+            DomainName: !GetAtt ContentBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt OriginAccessControl.Id
+            S3OriginConfig:
+              OriginAccessIdentity: ""
+        DefaultCacheBehavior:
+          TargetOriginId: s3-content
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD]
+          CachedMethods: [GET, HEAD]
+          Compress: true
+          # Managed-CachingOptimized（オブジェクトの Cache-Control を尊重する）
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
+      Tags:
+        - Key: project
+          Value: genart-panel
+
+  ContentBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref ContentBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowCloudFrontRead
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub ${ContentBucket.Arn}/*
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub arn:aws:cloudfront::${AWS::AccountId}:distribution/${Distribution}
+
+  # ---- generator の状態（その日の生成がどこまで進んだか）を置く非公開バケット。配信はしない ----
+  StateBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub genart-panel-state-${AWS::AccountId}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-old-state
+            Status: Enabled
+            ExpirationInDays: 90
+      Tags:
+        - Key: project
+          Value: genart-panel
+
+  # ---- 毎日の作品を作る Lambda ----
+  GeneratorFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: genart-generator
+      CodeUri: ../generator/build/
+      Handler: index.handler
+      Runtime: nodejs22.x
+      Architectures: [x86_64]     # @sparticuz/chromium は x86_64 用
+      MemorySize: 3008            # ヘッドレス Chromium のため（メモリに比例して CPU も増える）
+      Timeout: 600
+      EphemeralStorage:
+        Size: 1024
+      Environment:
+        Variables:
+          CONTENT_BUCKET: !Ref ContentBucket
+          STATE_BUCKET: !Ref StateBucket
+          DISTRIBUTION_ID: !Ref Distribution
+          MODEL: claude-sonnet-5-5
+          EFFORT: medium
+          PROMPT_VERSION: v4
+      Policies:
+        - S3CrudPolicy:
+            BucketName: !Ref ContentBucket
+        - S3CrudPolicy:
+            BucketName: !Ref StateBucket
+        - SSMParameterReadPolicy:
+            ParameterName: genart/anthropic-api-key
+        - Statement:
+            - Effect: Allow
+              Action: cloudfront:CreateInvalidation
+              Resource: !Sub arn:aws:cloudfront::${AWS::AccountId}:distribution/${Distribution}
+      Events:
+        Tick:
+          Type: ScheduleV2
+          Properties:
+            Name: genart-generator-tick
+            ScheduleExpression: cron(0/20 * * * ? *)   # 20 分ごと。その日の作品ができていれば何もしない
+            ScheduleExpressionTimezone: Asia/Tokyo
+            RetryPolicy:
+              MaximumRetryAttempts: 0
+      Tags:
+        project: genart-panel
+
+  GeneratorLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/genart-generator
+      RetentionInDays: 30
+
+Outputs:
+  StateBucketName:
+    Value: !Ref StateBucket
+  BucketName:
+    Value: !Ref ContentBucket
+  DistributionId:
+    Value: !Ref Distribution
+  SiteUrl:
+    Value: !Sub https://${Distribution.DomainName}

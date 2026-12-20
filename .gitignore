@@ -1,0 +1,59 @@
+# 依存パッケージ（npm install で復元）
+node_modules/
+
+# generator Lambda のビルド出力（bash generator/build.sh で再生成）
+generator/build/
+
+# node_modules からコピーした配信用ライブラリ（npm run vendor で再生成）
+web/vendor/
+
+# テストの実行結果・ローカル状態
+test/runtime/report.json
+test/runtime/*.png
+test/runtime/shots/
+/app-check.jpg
+
+# SAM のローカルビルド
+infra/.aws-sam/
+
+# 秘密情報・環境変数（このリポジトリには置かない。API キーは AWS SSM のみ）
+.env
+.env.*
+*secrets*.txt
+*.pem
+
+# OS / エディタ
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+__pycache__/
+*.pyc
+
+# 設計メモ（ローカル専用）
+docs/
+
+# ---- 公開は最小構成のみ（以下はローカル専用） ----
+# 作品データ（本番は generator Lambda が S3 に書く。手元へは scripts/pull-manifest.sh で取得）
+web/arts/
+web/manifest.json
+# 試作・評価・診断
+web/trial/
+web/try.html
+web/diag.html
+web/gltest/
+eval/*
+!eval/lib/
+!eval/prompts/
+eval/prompts/*
+!eval/prompts/system-v4.md
+scripts/add-past.mjs
+scripts/seed-from-trial.mjs
+scripts/seed-upload.sh
+scripts/diag_server.py
+test/runtime/*.mjs
+!test/runtime/run.mjs
+!test/runtime/p5-globals.mjs
+# スタンド（3D プリント）
+hardware/

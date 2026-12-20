@@ -1,0 +1,3 @@
+{ "name": "genart-runtime-test", "private": true, "type": "module",
+  "description": "Chromium 84 (実機と同じ世代) で作品をタッチ込みで実行するテスト",
+  "dependencies": { "puppeteer": "5.0.0" } }

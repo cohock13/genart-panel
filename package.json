@@ -1,0 +1,17 @@
+{
+  "name": "genart-panel",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "vendor": "node scripts/copy-vendor.mjs"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "latest",
+    "acorn": "^8.14.0",
+    "acorn-walk": "^8.3.4",
+    "lil-gui": "^0.20.0",
+    "p5": "~1.11.0",
+    "three": "^0.187.0",
+    "three-r160": "npm:three@^0.160.0"
+  }
+}
