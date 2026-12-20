@@ -55,5 +55,8 @@ scripts/diag_server.py
 test/runtime/*.mjs
 !test/runtime/run.mjs
 !test/runtime/p5-globals.mjs
-# スタンド（3D プリント）
-hardware/
+# スタンド（3D プリント）：印刷用の STL だけ公開する
+hardware/*
+!hardware/stand/
+hardware/stand/*
+!hardware/stand/*.stl

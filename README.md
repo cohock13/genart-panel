@@ -12,6 +12,7 @@
 | `infra/` | AWS SAM テンプレート（S3、CloudFront、Lambda、API） |
 | `scripts/` | デプロイ、ライブラリのコピー、S3 の作品一覧の取り込み |
 | `test/runtime/` | Chromium 84（実機と同世代）で作品を動かす puppeteer テスト |
+| `hardware/stand/` | ディスプレイ用スタンドの 3D プリントデータ（STL）。`stand_left` / `stand_center` / `stand_right` が本体、`fit_gauge` ははめ合い確認用、`display` はディスプレイの外形（参考用） |
 
 ## セットアップ
 
